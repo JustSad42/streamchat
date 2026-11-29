@@ -5,7 +5,7 @@
 //! StreamChat server running elsewhere (e.g. on a Hetzner box over Tailscale).
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-mod unload;
+use tray_webview::unload;
 
 use serde::{Deserialize, Serialize};
 use std::fs;

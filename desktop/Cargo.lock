@@ -3509,6 +3509,7 @@ dependencies = [
  "tauri",
  "tauri-build",
  "tauri-plugin-single-instance",
+ "tray-webview",
  "ureq",
 ]
 
@@ -4263,6 +4264,16 @@ dependencies = [
  "serde",
  "thiserror 2.0.21",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "tray-webview"
+version = "1.0.0"
+source = "git+https://github.com/JustSad42/tray-webview?tag=v1.0.0#8077096f6a16fd42cf30c6f3411c5e30e9511988"
+dependencies = [
+ "tauri",
+ "webview2-com",
+ "windows-core",
 ]
 
 [[package]]
