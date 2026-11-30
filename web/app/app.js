@@ -7,6 +7,8 @@ import { mod, banWithUndo, openUserCard } from './usercard.js';
 import { openSearch } from './search.js';
 import { renderTarget, startReply, insertText, rememberUser, lockTarget } from './composer.js';
 import { applyLook, setChatSize, renderStats, noteItem, openViewMenu, showKeys, renderBanners } from './view.js';
+// The themed dropdown hands its keys to the page: keep them in the list, as the old one did (Esc closes only the list).
+addEventListener('keydown', function (e) { if (e.target.closest && e.target.closest('option')) e.stopImmediatePropagation(); }, true);
 
 const PLATFORMS = ['twitch', 'kick', 'tiktok', 'youtube'];
 const MAX_ITEMS = 3000;
