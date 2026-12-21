@@ -147,6 +147,20 @@ async function request(path: string, body?: unknown) {
   return res.text();
 }
 
+// A transient HTML response without initial data should not tear down connector status.
+// Retry only the read that failed. Persistent failures still reach connect() and its backoff.
+async function readPage(path: string) {
+  for (let attempt = 0; ; attempt++) {
+    const html = await request(path);
+    try {
+      return { html, data: initialData(html) };
+    } catch (error) {
+      if (attempt >= 1) throw error;
+      await new Promise(resolve => setTimeout(resolve, 2000));
+    }
+  }
+}
+
 export class YouTubeConnector implements Connector {
   platform = 'youtube' as const;
   private run = 0; // bumped on stop, so an older loop notices it was replaced
@@ -212,11 +226,11 @@ export class YouTubeConnector implements Connector {
   // Returns why it stopped reading: a status line to show while waiting, or 'recheck'.
   private async read(run: number): Promise<string> {
     const idle = 'Not live right now. Connects by itself within about a minute of you going LIVE.';
-    const page = await request(`${this.path}/live`);
-    const videoId: string | undefined = initialData(page)?.currentVideoEndpoint?.watchEndpoint?.videoId;
+    const { data: page } = await readPage(`${this.path}/live`);
+    const videoId: string | undefined = page?.currentVideoEndpoint?.watchEndpoint?.videoId;
     if (!videoId) return idle;
-    const html = await request(`live_chat?is_popout=1&v=${encodeURIComponent(videoId)}`);
-    const chat = initialData(html)?.contents?.liveChatRenderer;
+    const { html, data } = await readPage(`live_chat?is_popout=1&v=${encodeURIComponent(videoId)}`);
+    const chat = data?.contents?.liveChatRenderer;
     if (!chat) return 'The current stream has no live chat. Checking again in a minute.';
     // The second menu entry is "Live chat" (every message); the default "Top chat" filters some out.
     const menu = chat.header?.liveChatHeaderRenderer?.viewSelector?.sortFilterSubMenuRenderer?.subMenuItems;
