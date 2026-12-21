@@ -76,3 +76,14 @@ test('add and delete actions reach the hub', () => {
   handleAction({ removeChatItemByAuthorAction: { externalChannelId: UC } });
   assert.equal((hub.get('youtube', 'd2') as any).deleted, true);
 });
+
+test('a malformed YouTube page gets one retry, then persistent errors surface', async t => {
+  const { YouTubeConnector } = await import('../src/connectors/youtube.ts');
+  const reader = new YouTubeConnector();
+  const pages = ['invalid', '<script>var ytInitialData = {};</script>', 'invalid', 'invalid'];
+  const api = t.mock.method(globalThis, 'fetch', async () => new Response(pages.shift()));
+  assert.match(await reader['read'](0), /Not live/);
+  assert.equal(api.mock.callCount(), 2);
+  await assert.rejects(reader['read'](0), /does not understand/);
+  assert.equal(api.mock.callCount(), 4);
+});
