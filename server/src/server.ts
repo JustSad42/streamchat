@@ -1,6 +1,7 @@
 // HTTP + WebSocket server: serves the chat app and OBS overlays, the control API,
 // the live event stream, and the Kick webhook endpoint.
 
+import { diagnostics } from './reliability.ts';
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -238,6 +239,10 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse) {
   }
 
   switch (`${method} ${p}`) {
+    case 'GET /api/health': {
+      const report = diagnostics(hub.status, hub.stateSince);
+      return json(res, report.ok ? 200 : 503, { version: VERSION, ...report });
+    }
     case 'GET /api/state': return json(res, 200, publicState());
 
     case 'GET /api/search': {

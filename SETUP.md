@@ -136,3 +136,18 @@ webhook port.
 - **YouTube says "Not live right now" while you are:** check the stream is public and the handle is yours.
 - **Port 8787 is in use:** another StreamChat (or something else) is running. Quit it from the tray, or change `port`
   in `%APPDATA%\com.streamchat.app\desktop.json`.
+
+## Monitoring StreamChat (v0.3.3)
+
+Open /api/health in a signed-in app browser or send the app key in the
+X-StreamChat-Key header to the private app port. Keep this key private.
+Each platform reports its state and seconds in that state. HTTP 503 means
+a connector reported an error or spent at least two minutes connecting.
+Waiting for a broadcast and disabled channels are normal. The public
+/health check only tests the server process, so an upstream outage does
+not trigger a container restart.
+
+TikTok checks confirmed offline channels every 20 seconds. Repeated
+lookup failures back off from 15 seconds to five minutes. Rate limits
+start at two minutes and cap at 15 minutes. Use Reconnect to retry now.
+Nightly updates skip older published releases unless explicitly forced.

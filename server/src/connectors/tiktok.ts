@@ -8,11 +8,10 @@ import { toParts } from '../emotes.ts';
 import { secrets, settings } from '../config.ts';
 import { logger } from '../log.ts';
 import { backoff, UserError, type Connector, type UserCard } from './base.ts';
+import { detectRoom, rateLimited, retryDelay } from '../reliability.ts';
 import { defaultColor } from './twitch.ts';
 
 const log = logger('tiktok');
-// While you're offline StreamChat only runs TikTok's cheap "is live?" check (a plain page fetch,
-// no signing, so it doesn't use your Euler Stream quota), then connects properly once you go LIVE.
 const OFFLINE_POLL_MS = 20_000;
 
 const img = (m: any): string | undefined => m?.urlList?.[0] || m?.url_list?.[0] || undefined;
@@ -24,6 +23,12 @@ export class TikTokConnector implements Connector {
   private username = '';
   private timer: NodeJS.Timeout | null = null;
   private attempt = 0;
+  private lastWarning = '';
+  private warnedAt = 0;
+  private resetRetry() {
+    this.attempt = 0;
+    this.lastWarning = '';
+  }
   private likeBuckets = new Map<string, { n: number; at: number }>();
   private viewers = 0;
   private wasOffline = false;
@@ -32,6 +37,7 @@ export class TikTokConnector implements Connector {
   emoteChannelId() { return undefined; }
 
   async start() {
+    this.resetRetry();
     this.stopped = false;
     this.username = (settings.tiktok.username || '').replace(/^@/, '').trim().toLowerCase();
     if (!settings.tiktok.enabled || !this.username) {
@@ -63,6 +69,7 @@ export class TikTokConnector implements Connector {
 
   private offline(detail = 'Not live right now. Connects by itself within about 20 seconds of you going LIVE.') {
     if (!this.wasOffline) log.info(`@${this.username} is not live; waiting`);
+    this.resetRetry();
     this.wasOffline = true;
     this.startedAt = 0;
     hub.setStatus('tiktok', { state: 'waiting', channel: this.username, live: false, detail, canSend: false, canModerate: false });
@@ -78,16 +85,17 @@ export class TikTokConnector implements Connector {
       enableExtendedGiftInfo: false,
     });
     this.conn = conn;
-    // Cheap check first; if it fails for some reason, fall through to a full connect.
-    const live = await conn.fetchIsLive().catch(() => null);
-    if (this.conn !== conn || this.stopped) return;
-    if (live === false) { this.conn = null; this.offline(); return; }
-    if (hub.status.tiktok.state !== 'connected') hub.setStatus('tiktok', { state: 'connecting', channel: this.username, canSend: false, canModerate: false, detail: 'You are LIVE. Connecting…' });
-    this.wire(conn);
+    const current = () => this.conn === conn && !this.stopped;
     try {
-      const state = await conn.connect();
-      if (this.conn !== conn) return;
-      this.attempt = 0;
+      if (!this.attempt && !this.wasOffline) hub.setStatus('tiktok', { state: 'connecting', channel: this.username, detail: 'Checking TikTok live status…' });
+      const room = await detectRoom(conn, this.attempt, current);
+      if (!current()) return;
+      if (!room) { this.conn = null; this.offline(); return; }
+      hub.setStatus('tiktok', { state: 'connecting', channel: this.username, detail: 'Connecting to TikTok…' });
+      this.wire(conn);
+      const state = await conn.connect(room);
+      if (!current()) return;
+      this.resetRetry();
       this.wasOffline = false;
       const created = Number((state?.roomInfo as any)?.create_time || (state?.roomInfo as any)?.data?.create_time || 0);
       this.startedAt = created ? created * 1000 : Date.now();
@@ -100,11 +108,17 @@ export class TikTokConnector implements Connector {
       if (name === 'UserOfflineError' || /offline|not live|isn't online|LIVE has ended/i.test(msg)) {
         this.offline();
       } else {
-        const delay = Math.max(15_000, backoff(this.attempt++));
+        const limited = rateLimited(e);
+        const delay = retryDelay(this.attempt++, limited);
         let detail = msg.slice(0, 200);
-        if (/rate ?limit|429/i.test(msg) || name === 'SignatureRateLimitError') detail = 'Euler Stream rate limit reached. Add a free API key in Settings → TikTok, or wait.';
+        if (limited) detail = 'TikTok or Euler Stream rate limit reached.';
+        else if (/room id|live status/i.test(msg)) detail = 'Cannot verify TikTok live status or room. Check the username or reconnect when live.';
         else if (name === 'InvalidUniqueIdError' || /not found|doesn't exist|does not exist/i.test(msg)) detail = `Couldn't find the TikTok account @${this.username}. Check the username.`;
-        log.warn('connect failed:', msg);
+        if (detail !== this.lastWarning || Date.now() - this.warnedAt >= 3600000) {
+          log.warn('connect failed:', detail);
+          this.lastWarning = detail;
+          this.warnedAt = Date.now();
+        }
         hub.setStatus('tiktok', { state: 'error', channel: this.username, detail: `${detail} Retrying in ${Math.round(delay / 1000)}s.` });
         this.retry(delay);
       }
@@ -237,7 +251,7 @@ export class TikTokConnector implements Connector {
     });
 
     conn.on(ControlEvent.DISCONNECTED, () => {
-      if (!live() || hub.status.tiktok.state === 'waiting') return;
+      if (!live() || hub.status.tiktok.state !== 'connected') return;
       log.warn('disconnected, reconnecting');
       hub.setStatus('tiktok', { state: 'connecting', channel: this.username, detail: 'Reconnecting…' });
       this.retry(backoff(this.attempt++));

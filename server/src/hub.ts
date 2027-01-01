@@ -89,7 +89,10 @@ class Hub extends EventEmitter {
     this.emit('hub', { op: 'clearUser', platform, userId } satisfies HubEvent);
   }
 
+  readonly stateSince: Partial<Record<Platform, number>> = {};
+
   setStatus(platform: Platform, s: PlatformStatus) {
+    if (this.status[platform].state !== s.state || !this.stateSince[platform]) this.stateSince[platform] = Date.now();
     this.status[platform] = s;
     this.emit('hub', { op: 'status', status: this.status } satisfies HubEvent);
   }

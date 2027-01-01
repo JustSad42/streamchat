@@ -52,6 +52,11 @@ services:
     build: ./app
     image: streamchat-local
     restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
     ports:
       - "127.0.0.1:8787:8787"
       - "127.0.0.1:8788:8788"
@@ -182,8 +187,8 @@ cmd_update() {
   [ -n "$tag" ] || die "Couldn't reach GitHub. Check: curl -I https://github.com"
   latest=${tag#v}
   current=$(grep -o '"version": *"[^"]*"' "$DIR/app/server/package.json" 2>/dev/null | head -1 | sed 's/.*"\([^"]*\)"$/\1/' || true)
-  if [ -n "$latest" ] && [ "$latest" = "$current" ] && [ "${1:-}" != "--force" ]; then
-    say "Already on the newest version ($current)."
+  if [ -n "$latest" ] && [ -n "$current" ] && [ "$(printf '%s\n' "$latest" "$current" | sort -V | tail -1)" = "$current" ] && [ "${1:-}" != "--force" ]; then
+    say "Keeping $current (latest published version: $latest)."
     return 0
   fi
   url="https://github.com/$REPO/releases/download/$tag/streamchat-server-$latest.tar.gz"
