@@ -8,7 +8,7 @@ import { toParts } from '../emotes.ts';
 import { secrets, settings } from '../config.ts';
 import { logger } from '../log.ts';
 import { backoff, UserError, type Connector, type UserCard } from './base.ts';
-import { detectRoom, rateLimited, retryDelay } from '../reliability.ts';
+import { bounded, detectRoom, rateLimited, retryDelay } from '../reliability.ts';
 import { defaultColor } from './twitch.ts';
 
 const log = logger('tiktok');
@@ -25,7 +25,19 @@ export class TikTokConnector implements Connector {
   private attempt = 0;
   private lastWarning = '';
   private warnedAt = 0;
+  private checks = { failures: 0 } as { failures: number; lastOk?: number; lastFailure?: number; reason?: string };
+  private snapshot(delay?: number) {
+    return { ...this.checks, consecutive: this.attempt, next: delay ? Date.now() + delay : undefined };
+  }
+  private confirmed() {
+    if (this.attempt) log.info('TikTok check recovered after', this.attempt, 'failed attempts');
+    this.checks.lastOk = Date.now();
+    this.attempt = 0;
+  }
   private resetRetry() {
+    this.checks = { failures: 0 };
+    this.wasOffline = false;
+    this.viewers = 0;
     this.attempt = 0;
     this.lastWarning = '';
   }
@@ -69,10 +81,11 @@ export class TikTokConnector implements Connector {
 
   private offline(detail = 'Not live right now. Connects by itself within about 20 seconds of you going LIVE.') {
     if (!this.wasOffline) log.info(`@${this.username} is not live; waiting`);
-    this.resetRetry();
+    this.confirmed();
+    this.viewers = 0;
     this.wasOffline = true;
     this.startedAt = 0;
-    hub.setStatus('tiktok', { state: 'waiting', channel: this.username, live: false, detail, canSend: false, canModerate: false });
+    hub.setStatus('tiktok', { state: 'waiting', checks: this.snapshot(OFFLINE_POLL_MS), channel: this.username, live: false, detail, canSend: false, canModerate: false });
     this.retry(OFFLINE_POLL_MS);
   }
 
@@ -85,24 +98,31 @@ export class TikTokConnector implements Connector {
       enableExtendedGiftInfo: false,
     });
     this.conn = conn;
-    const current = () => this.conn === conn && !this.stopped;
+    let active = true;
+    const current = () => active && this.conn === conn && !this.stopped;
+    let stage = 'live status';
     try {
       if (!this.attempt && !this.wasOffline) hub.setStatus('tiktok', { state: 'connecting', channel: this.username, detail: 'Checking TikTok live status…' });
-      const room = await detectRoom(conn, this.attempt, current);
+      const room = await bounded(detectRoom({
+        fetchIsLive: () => conn.fetchIsLive(),
+        fetchRoomId: () => { stage = 'room ID'; return conn.fetchRoomId(); }
+      }, this.attempt, current), 30000);
       if (!current()) return;
       if (!room) { this.conn = null; this.offline(); return; }
       hub.setStatus('tiktok', { state: 'connecting', channel: this.username, detail: 'Connecting to TikTok…' });
+      stage = 'chat connection';
       this.wire(conn);
       const state = await conn.connect(room);
       if (!current()) return;
-      this.resetRetry();
+      this.confirmed();
       this.wasOffline = false;
       const created = Number((state?.roomInfo as any)?.create_time || (state?.roomInfo as any)?.data?.create_time || 0);
       this.startedAt = created ? created * 1000 : Date.now();
       log.info(`connected to @${this.username} (room ${state.roomId})`);
-      hub.setStatus('tiktok', { state: 'connected', channel: this.username, live: true, canSend: false, canModerate: false, startedAt: this.startedAt, viewers: this.viewers || undefined });
+      hub.setStatus('tiktok', { state: 'connected', checks: this.snapshot(), channel: this.username, live: true, canSend: false, canModerate: false, startedAt: this.startedAt, viewers: this.viewers || undefined });
     } catch (e: any) {
       if (this.conn !== conn) return;
+      active = false;
       const name = e?.constructor?.name || '';
       const msg = String(e?.message || e);
       if (name === 'UserOfflineError' || /offline|not live|isn't online|LIVE has ended/i.test(msg)) {
@@ -110,16 +130,19 @@ export class TikTokConnector implements Connector {
       } else {
         const limited = rateLimited(e);
         const delay = retryDelay(this.attempt++, limited);
-        let detail = msg.slice(0, 200);
+        this.checks.failures++;
+        this.checks.lastFailure = Date.now();
+        this.checks.reason = limited ? 'rate limit' : stage;
+        let detail = 'TikTok ' + stage + ' failed.';
         if (limited) detail = 'TikTok or Euler Stream rate limit reached.';
-        else if (/room id|live status/i.test(msg)) detail = 'Cannot verify TikTok live status or room. Check the username or reconnect when live.';
+        else if (/room id|live status/i.test(msg)) detail = 'Cannot verify TikTok ' + stage + '. Last known status may be outdated.';
         else if (name === 'InvalidUniqueIdError' || /not found|doesn't exist|does not exist/i.test(msg)) detail = `Couldn't find the TikTok account @${this.username}. Check the username.`;
         if (detail !== this.lastWarning || Date.now() - this.warnedAt >= 3600000) {
-          log.warn('connect failed:', detail);
+          log.warn('check failed:', detail, 'Failures since start:', this.checks.failures);
           this.lastWarning = detail;
           this.warnedAt = Date.now();
         }
-        hub.setStatus('tiktok', { state: 'error', channel: this.username, detail: `${detail} Retrying in ${Math.round(delay / 1000)}s.` });
+        hub.setStatus('tiktok', { state: 'error', checks: this.snapshot(delay), channel: this.username, detail });
         this.retry(delay);
       }
     }

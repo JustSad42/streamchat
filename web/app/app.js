@@ -263,6 +263,8 @@ function renderStatus() {
     b.title = `${PLATFORM[p].name}: ${stateText(s)}${s.detail ? `. ${s.detail}` : ''}`;
     b.addEventListener('click', () => openStatus(p, b));
     box.append(b);
+    const pop = $('#statusPop');
+    if (p === 'tiktok' && pop.dataset.platform === p && pop.matches(':popover-open') && pop.dataset.lastState !== JSON.stringify(s)) openStatus(p, b);
   }
   if (!box.childElementCount) {
     const b = el('button', 'pill');
@@ -286,6 +288,16 @@ function openStatus(p, anchor) {
   const kv = el('div', 'kv');
   const add = (k, v) => kv.append(el('span', null, k), el('span', null, v));
   if (s.channel) add('Channel', s.channel);
+  if (s.checks) {
+    const c = s.checks;
+    const time = ts => new Date(ts).toLocaleTimeString();
+    if (c.lastOk) add('Last confirmed', time(c.lastOk));
+    if (c.next) add('Next check', time(c.next));
+    if (c.lastFailure) {
+      add('Last failure', time(c.lastFailure) + ' (' + c.reason + ')');
+      add('Failed checks', c.failures + ' total, ' + c.consecutive + ' in a row');
+    }
+  }
   add('Signed in', s.loggedInAs || 'No (read-only)');
   add('Send', s.canSend ? 'Yes' : 'No');
   add('Moderate', s.canModerate ? 'Yes' : 'No');
@@ -301,7 +313,9 @@ function openStatus(p, anchor) {
   row.append(rc, st, po);
   box.append(row);
   pop.replaceChildren(box);
-  pop.showPopover();
+  if (!pop.matches(':popover-open')) pop.showPopover();
+  pop.dataset.platform = p;
+  pop.dataset.lastState = JSON.stringify(s);
   placePopover(pop, anchor);
 }
 

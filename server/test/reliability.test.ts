@@ -29,3 +29,22 @@ test('offline waiting is healthy, errors and stalled connections degrade', () =>
   assert.ok(!diagnostics(status,{tiktok:0},120000).ok);
   assert.ok(!diagnostics({...status,tiktok:{state:'error'}},{},1).ok);
 });
+
+test('slow checks expire and a later check can succeed', async () => {
+  const { bounded } = await import('../src/reliability.ts');
+  await assert.rejects(bounded(new Promise(() => {}), 5), /timed out/);
+  assert.equal(await bounded(Promise.resolve('ok'), 100), 'ok');
+});
+
+test('overdue offline polls are degraded until the next confirmed check', () => {
+  const tiktok = { state:'waiting', checks:{next:20000, failures:2, consecutive:0, lastOk:1} } as const;
+  const status = { twitch:{state:'connected'}, kick:{state:'off'}, youtube:{state:'waiting'}, tiktok } as const;
+  assert.equal(diagnostics(status,{},80001).ok, false);
+  const recovered = diagnostics({...status,tiktok:{...tiktok,checks:{...tiktok.checks,next:100000}}},{},80001);
+  assert.ok(recovered.ok);
+  assert.equal(recovered.platforms.find(p => p.platform === 'tiktok')?.checks?.failures,2);
+});
+
+test('missing status does not count as confirmed offline', async () => {
+  await assert.rejects(detectRoom({fetchIsLive: async () => undefined as any, fetchRoomId: async () => '1'},0,()=>true), /Unknown live status/);
+});

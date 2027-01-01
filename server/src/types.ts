@@ -79,6 +79,7 @@ export type Item = ChatMessage | EventMessage;
 export type ConnState = 'off' | 'connecting' | 'connected' | 'waiting' | 'error';
 export interface PlatformStatus {
   state: ConnState;
+  checks?: { lastOk?: number; lastFailure?: number; failures: number; consecutive: number; next?: number; reason?: string };
   detail?: string;      // human-readable reason
   channel?: string;
   loggedInAs?: string;  // account for sending/moderation
